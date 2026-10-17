@@ -109,6 +109,12 @@ public:
     int GetLastInitRawMatches();
     int GetLastInitInlierMatches();
 
+    // nano-explorer: how long a monocular tracker without IMU stays RECENTLY_LOST,
+    // relocalizing against the current map, before giving up and starting a new
+    // map. Upstream hard-codes 3.0 s; set with "System.RecentlyLostSeconds" in
+    // the settings file (default 3.0).
+    float GetRecentlyLostMonoSeconds() const;
+
     //DEBUG
     void SaveSubTrajectory(string strNameFile_frames, string strNameFile_kf, string strFolder="");
     void SaveSubTrajectory(string strNameFile_frames, string strNameFile_kf, Map* pMap);
@@ -339,6 +345,7 @@ protected:
     unsigned int mnLastRelocFrameId;
     double mTimeStampLost;
     double time_recently_lost;
+    float mRecentlyLostMonoSeconds;  // nano-explorer, see GetRecentlyLostMonoSeconds()
 
     unsigned int mnFirstFrameId;
     unsigned int mnInitialFrameId;

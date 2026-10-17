@@ -45,7 +45,7 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
     mState(NO_IMAGES_YET), mSensor(sensor), mTrackedFr(0), mbStep(false),
     mbOnlyTracking(false), mbMapUpdated(false), mbVO(false), mpORBVocabulary(pVoc), mpKeyFrameDB(pKFDB),
     mbReadyToInitializate(false), mpSystem(pSys), mpViewer(NULL), bStepByStep(false),
-    mpFrameDrawer(pFrameDrawer), mpMapDrawer(pMapDrawer), mpAtlas(pAtlas), mnLastRelocFrameId(0), time_recently_lost(5.0),
+    mpFrameDrawer(pFrameDrawer), mpMapDrawer(pMapDrawer), mpAtlas(pAtlas), mnLastRelocFrameId(0), time_recently_lost(5.0), mRecentlyLostMonoSeconds(3.0f),
     mnInitialFrameId(0), mbCreatedMap(false), mnFirstFrameId(0), mpCamera2(nullptr), mpLastKeyFrame(shared_ptr<KeyFrame>()),
     mnLastInitDetections(-1), mnLastInitRawMatches(-1), mnLastInitInlierMatches(-1)
 {
@@ -93,6 +93,19 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
 
             }
         }
+    }
+
+    // nano-explorer: optional "System.RecentlyLostSeconds" (monocular RECENTLY_LOST
+    // window). Read straight from the file so it works with both settings formats.
+    {
+        cv::FileStorage fsLost(strSettingPath, cv::FileStorage::READ);
+        if(fsLost.isOpened())
+        {
+            cv::FileNode node = fsLost["System.RecentlyLostSeconds"];
+            if(!node.empty() && (node.isReal() || node.isInt()) && node.real() > 0.0)
+                mRecentlyLostMonoSeconds = static_cast<float>(node.real());
+        }
+        std::cout << "- Recently-lost window (monocular): " << mRecentlyLostMonoSeconds << " s" << std::endl;
     }
 
     initID = 0; lastID = 0;
@@ -1979,7 +1992,7 @@ void Tracking::Track()
                     {
                         // Relocalization
                         bOK = Relocalization();
-                        if(mCurrentFrame.mTimeStamp-mTimeStampLost>3.0f && !bOK)
+                        if(mCurrentFrame.mTimeStamp-mTimeStampLost>mRecentlyLostMonoSeconds && !bOK)
                         {
                             mState = LOST;
                             Verbose::PrintMess("Track Lost...", Verbose::VERBOSITY_NORMAL);
@@ -4050,6 +4063,11 @@ int Tracking::GetLastInitRawMatches()
 int Tracking::GetLastInitInlierMatches()
 {
     return mnLastInitInlierMatches;
+}
+
+float Tracking::GetRecentlyLostMonoSeconds() const
+{
+    return mRecentlyLostMonoSeconds;
 }
 
 void Tracking::SaveSubTrajectory(string strNameFile_frames, string strNameFile_kf, string strFolder)

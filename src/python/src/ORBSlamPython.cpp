@@ -5,6 +5,9 @@
 #include <ORB_SLAM3/Converter.h>
 #include <ORB_SLAM3/Tracking.h>
 #include <ORB_SLAM3/MapPoint.h>
+#include <ORB_SLAM3/Map.h>
+#include <ORB_SLAM3/Atlas.h>
+#include <map>
 #include "ORBSlamPython.h"
 #if PY_VERSION_HEX >= 0x03000000
 #define NUMPY_IMPORT_ARRAY_RETVAL NULL
@@ -68,9 +71,12 @@ BOOST_PYTHON_MODULE(orbslam3)
         .def("get_current_points", &ORBSlamPython::getCurrentPoints)
         .def("get_keyframe_points", &ORBSlamPython::getKeyframePoints)
         .def("get_trajectory_points", &ORBSlamPython::getTrajectoryPoints)
+        .def("get_trajectory_points_with_map", &ORBSlamPython::getTrajectoryPointsWithMap)
         .def("get_tracked_mappoints", &ORBSlamPython::getTrackedMappoints)
         // Map information
         .def("get_map_count", &ORBSlamPython::getMapCount)
+        .def("get_current_map_id", &ORBSlamPython::getCurrentMapId)
+        .def("get_recently_lost_seconds", &ORBSlamPython::getRecentlyLostSeconds)
         .def("get_current_map_points", &ORBSlamPython::getCurrentMapPoints)
         // Meta data
         .def("is_running", &ORBSlamPython::isRunning)
@@ -565,23 +571,48 @@ boost::python::tuple ORBSlamPython::getDistCoeff() const
 
 boost::python::list ORBSlamPython::getTrajectoryPoints() const
 {
+    return trajectoryList(false);
+}
+
+boost::python::list ORBSlamPython::getTrajectoryPointsWithMap() const
+{
+    return trajectoryList(true);
+}
+
+boost::python::list ORBSlamPython::trajectoryList(bool withMapId) const
+{
     if (!system)
     {
         return boost::python::list();
     }
 
-    // This is copied from the ORB_SLAM3 System.SaveTrajectoryKITTI function, with some changes to output a python tuple.
-    vector<std::shared_ptr<ORB_SLAM3::KeyFrame> > vpKFs = system->GetKeyFrames();
-    std::sort(vpKFs.begin(), vpKFs.end(), ORB_SLAM3::KeyFrame::lId);
-
-    // Transform all keyframes so that the first keyframe is at the origin.
-    // After a loop closure the first keyframe might not be at the origin.
-    // Of course, if we have no keyframes, then just use the identity matrix.
-    cv::Mat Two = cv::Mat::eye(4, 4, CV_32F);
-    if (vpKFs.size() > 0)
-    {
-        cv::Mat Two = ORB_SLAM3::Converter::toCvMat(vpKFs[0]->GetPoseInverse().matrix());
-    }
+    // This is adapted from the ORB_SLAM3 System.SaveTrajectoryKITTI function, with some changes to output a python tuple.
+    //
+    // nano-explorer: poses are expressed relative to the origin keyframe of the
+    // map their reference keyframe belongs to. Each map in the atlas has its own
+    // world frame, so the origin has to be per map (upstream SaveTrajectory* use
+    // one origin because they only save the current map). This also replaces a
+    // version where the origin matrix was declared a second time inside an if
+    // block, so the normalization never took effect.
+    std::map<ORB_SLAM3::Map *, cv::Mat> mapOrigins;
+    auto originOf = [&mapOrigins](ORB_SLAM3::Map *pMap) -> cv::Mat {
+        auto it = mapOrigins.find(pMap);
+        if (it != mapOrigins.end())
+        {
+            return it->second;
+        }
+        cv::Mat Two = cv::Mat::eye(4, 4, CV_32F);
+        if (pMap)
+        {
+            std::shared_ptr<ORB_SLAM3::KeyFrame> pOrigin = pMap->GetOriginKF();
+            if (pOrigin && !pOrigin->isBad())
+            {
+                Two = ORB_SLAM3::Converter::toCvMat(pOrigin->GetPoseInverse().matrix());
+            }
+        }
+        mapOrigins[pMap] = Two;
+        return Two;
+    };
 
     boost::python::list trajectory;
 
@@ -603,7 +634,6 @@ boost::python::list ORBSlamPython::getTrajectoryPoints() const
         {
             std::shared_ptr<ORB_SLAM3::KeyFrame> pKFParent;
 
-            // std::cout << "bad parent" << std::endl;
             Trw = Trw * ORB_SLAM3::Converter::toCvMat(pKF->mTcp.matrix());
             pKFParent = pKF->GetParent();
             if (pKFParent == pKF)
@@ -618,15 +648,25 @@ boost::python::list ORBSlamPython::getTrajectoryPoints() const
         }
         if (pKF != NULL && !pKF->isBad())
         {
-            Trw = Trw * ORB_SLAM3::Converter::toCvMat(pKF->GetPose().matrix()) * Two;
+            ORB_SLAM3::Map *pMap = pKF->GetMap();
+            Trw = Trw * ORB_SLAM3::Converter::toCvMat(pKF->GetPose().matrix()) * originOf(pMap);
 
             cv::Mat Tcw = ORB_SLAM3::Converter::toCvMat((*lit).matrix()) * Trw;
-            //cv::Mat Rwc = Tcw.rowRange(0, 3).colRange(0, 3).t();
-            //cv::Mat twc = -Rwc * Tcw.rowRange(0, 3).col(3);
             PyObject *ndarr = pbcvt::fromMatToNDArray(Tcw);
-            trajectory.append(boost::python::make_tuple(
-                *lT,
-                boost::python::handle<>(ndarr)));
+            if (withMapId)
+            {
+                long mapId = pMap ? static_cast<long>(pMap->GetId()) : -1L;
+                trajectory.append(boost::python::make_tuple(
+                    *lT,
+                    boost::python::handle<>(ndarr),
+                    mapId));
+            }
+            else
+            {
+                trajectory.append(boost::python::make_tuple(
+                    *lT,
+                    boost::python::handle<>(ndarr)));
+            }
         }
     }
 
@@ -640,6 +680,24 @@ unsigned int ORBSlamPython::getMapCount() const
         return system->GetAtlas()->CountMaps();
     }
     return -1;
+}
+
+long ORBSlamPython::getCurrentMapId() const
+{
+    if (system && system->GetAtlas()->GetCurrentMap())
+    {
+        return static_cast<long>(system->GetAtlas()->GetCurrentMap()->GetId());
+    }
+    return -1;
+}
+
+float ORBSlamPython::getRecentlyLostSeconds() const
+{
+    if (system)
+    {
+        return system->GetTracker()->GetRecentlyLostMonoSeconds();
+    }
+    return -1.0f;
 }
 
 boost::python::list ORBSlamPython::getCurrentMapPoints() const

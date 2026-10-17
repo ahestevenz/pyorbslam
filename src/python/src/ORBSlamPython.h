@@ -38,9 +38,18 @@ public:
     boost::python::list getCurrentPoints() const;
     boost::python::list getKeyframePoints() const;
     boost::python::list getTrajectoryPoints() const;
+    // nano-explorer: same as getTrajectoryPoints, plus the id of the map each
+    // pose belongs to: (timestamp, Tcw, map_id). After a map merge, poses of
+    // both maps report the surviving map's id.
+    boost::python::list getTrajectoryPointsWithMap() const;
     boost::python::list getTrackedMappoints() const;
     // Map Information
     unsigned int getMapCount() const;
+    // nano-explorer: id of the map the tracker is currently working in, -1 if none.
+    long getCurrentMapId() const;
+    // nano-explorer: effective monocular RECENTLY_LOST window in seconds
+    // (System.RecentlyLostSeconds, default 3.0), -1 if not initialized.
+    float getRecentlyLostSeconds() const;
     boost::python::list getCurrentMapPoints() const;
     // Meta data
     bool isRunning();
@@ -66,6 +75,8 @@ public:
     static boost::python::dict loadSettingsFile(std::string settingsFilename);
 
 private:
+    boost::python::list trajectoryList(bool withMapId) const;
+
     std::string vocabluaryFile;
     std::string settingsFile;
     ORB_SLAM3::System::eSensor sensorMode;
