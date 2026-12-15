@@ -39,6 +39,7 @@
 
 #include "CameraModels/GeometricCamera.h"
 
+#include <deque>
 #include <mutex>
 #include <unordered_set>
 
@@ -114,6 +115,20 @@ public:
     // map. Upstream hard-codes 3.0 s; set with "System.RecentlyLostSeconds" in
     // the settings file (default 3.0).
     float GetRecentlyLostMonoSeconds() const;
+
+    // nano-explorer: gyro-aided monocular (MONOCULAR only, opt-in with
+    // "GyroAid.Enabled: 1"). The gyro's rotation about the vertical
+    // ("GyroAid.UpAxis", IMU frame; turned into the camera frame with "Tbc")
+    // replaces the rotation of the constant-velocity guess in
+    // TrackWithMotionModel(), so turns starting or stopping don't break the
+    // prediction. Only yaw: a ground robot barely pitches or rolls. No scale,
+    // accelerometer or IMU initialization involved.
+    bool GetGyroAidEnabled() const;
+    // Feed one IMU sample (gyro only is used). Call before GrabImageMonocular()
+    // with every sample up to that frame's timestamp.
+    void GrabGyroYaw(const IMU::Point &imuMeasurement);
+    // Frames whose motion-model prediction used the gyro (for offline checks).
+    unsigned long GetGyroAidedFrames() const;
 
     //DEBUG
     void SaveSubTrajectory(string strNameFile_frames, string strNameFile_kf, string strFolder="");
@@ -238,6 +253,13 @@ protected:
     bool TrackWithMotionModel();
     bool PredictStateIMU();
 
+    // nano-explorer, gyro-aided monocular (see GetGyroAidEnabled()).
+    // Yaw [rad] about the up axis between t0 and t1 [s]; false if the gyro
+    // history doesn't cover that interval.
+    bool GyroYawBetween(double t0, double t1, float &yaw);
+    // Cumulative yaw at t, interpolated; caller holds mMutexGyroYaw.
+    bool GyroYawAt(double t, double &yaw) const;
+
     bool Relocalization();
 
     void UpdateLocalMap();
@@ -346,6 +368,15 @@ protected:
     double mTimeStampLost;
     double time_recently_lost;
     float mRecentlyLostMonoSeconds;  // nano-explorer, see GetRecentlyLostMonoSeconds()
+
+    // nano-explorer, gyro-aided monocular (see GetGyroAidEnabled()).
+    bool mbGyroAid;
+    Eigen::Vector3f mGyroUpImu;  // unit up axis, IMU frame
+    Eigen::Vector3f mGyroUpCam;  // the same axis, camera frame
+    // Gyro history: (t [s], cumulative yaw [rad], yaw rate [rad/s]), last ~30 s.
+    std::deque<Eigen::Vector3d> mGyroYawHistory;
+    std::mutex mMutexGyroYaw;
+    unsigned long mnGyroAidedFrames;
 
     unsigned int mnFirstFrameId;
     unsigned int mnInitialFrameId;

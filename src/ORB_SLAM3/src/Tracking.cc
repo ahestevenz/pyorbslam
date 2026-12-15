@@ -31,6 +31,7 @@
 
 #include <iostream>
 
+#include <algorithm>
 #include <mutex>
 #include <chrono>
 
@@ -106,6 +107,59 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
                 mRecentlyLostMonoSeconds = static_cast<float>(node.real());
         }
         std::cout << "- Recently-lost window (monocular): " << mRecentlyLostMonoSeconds << " s" << std::endl;
+    }
+
+    // nano-explorer: optional gyro-aided monocular (see GetGyroAidEnabled()).
+    // Read straight from the file: in MONOCULAR mode neither settings format
+    // parses Tbc or the IMU block.
+    mbGyroAid = false;
+    mnGyroAidedFrames = 0;
+    mGyroUpImu.setZero();
+    mGyroUpCam.setZero();
+    {
+        cv::FileStorage fsGyro(strSettingPath, cv::FileStorage::READ);
+        cv::FileNode enabled = fsGyro.isOpened() ? fsGyro["GyroAid.Enabled"] : cv::FileNode();
+        if(!enabled.empty() && enabled.isInt() && (int)enabled != 0)
+        {
+            cv::FileNode up = fsGyro["GyroAid.UpAxis"];
+            cv::Mat Tbc;
+            fsGyro["Tbc"] >> Tbc;
+            if(sensor != System::MONOCULAR)
+            {
+                std::cerr << "GyroAid.Enabled ignored: only for MONOCULAR" << std::endl;
+            }
+            else if(!up.isSeq() || up.size() != 3 || Tbc.rows != 4 || Tbc.cols != 4)
+            {
+                std::cerr << "GyroAid.Enabled ignored: needs GyroAid.UpAxis [x, y, z] (IMU frame)"
+                             " and Tbc (4x4)" << std::endl;
+            }
+            else
+            {
+                Tbc.convertTo(Tbc, CV_32F);
+                for(int i = 0; i < 3; ++i)
+                    mGyroUpImu(i) = static_cast<float>((double)up[i]);
+                Eigen::Matrix3f Rbc;
+                for(int r = 0; r < 3; ++r)
+                    for(int c = 0; c < 3; ++c)
+                        Rbc(r, c) = Tbc.at<float>(r, c);
+                if(mGyroUpImu.norm() < 0.5f)
+                {
+                    std::cerr << "GyroAid.Enabled ignored: GyroAid.UpAxis is ~zero" << std::endl;
+                }
+                else
+                {
+                    mGyroUpImu.normalize();
+                    // p_imu = Tbc * p_cam, so a direction goes camera <- IMU with Rbc^T.
+                    mGyroUpCam = (Rbc.transpose() * mGyroUpImu).normalized();
+                    mbGyroAid = true;
+                }
+            }
+        }
+        std::cout << "- Gyro-aided monocular: " << (mbGyroAid ? "on" : "off");
+        if(mbGyroAid)
+            std::cout << ", up axis IMU [" << mGyroUpImu.transpose() << "], camera ["
+                      << mGyroUpCam.transpose() << "]";
+        std::cout << std::endl;
     }
 
     initID = 0; lastID = 0;
@@ -1615,6 +1669,72 @@ void Tracking::GrabImuData(const IMU::Point &imuMeasurement)
     mlQueueImuData.push_back(imuMeasurement);
 }
 
+bool Tracking::GetGyroAidEnabled() const
+{
+    return mbGyroAid;
+}
+
+unsigned long Tracking::GetGyroAidedFrames() const
+{
+    return mnGyroAidedFrames;
+}
+
+void Tracking::GrabGyroYaw(const IMU::Point &imuMeasurement)
+{
+    if(!mbGyroAid)
+        return;
+    unique_lock<mutex> lock(mMutexGyroYaw);
+    const double t = imuMeasurement.t;
+    const double rate = mGyroUpImu.dot(imuMeasurement.w);
+    if(mGyroYawHistory.empty())
+    {
+        mGyroYawHistory.push_back(Eigen::Vector3d(t, 0.0, rate));
+        return;
+    }
+    const Eigen::Vector3d last = mGyroYawHistory.back();
+    if(t <= last(0))
+        return;  // duplicate or out of order
+    // Trapezoid between samples.
+    const double yaw = last(1) + 0.5 * (last(2) + rate) * (t - last(0));
+    mGyroYawHistory.push_back(Eigen::Vector3d(t, yaw, rate));
+    while(t - mGyroYawHistory.front()(0) > 30.0)
+        mGyroYawHistory.pop_front();
+}
+
+bool Tracking::GyroYawAt(double t, double &yaw) const
+{
+    if(mGyroYawHistory.empty() || t < mGyroYawHistory.front()(0))
+        return false;
+    const Eigen::Vector3d &last = mGyroYawHistory.back();
+    if(t >= last(0))
+    {
+        // The frame can be a few ms after the last sample: extrapolate, but
+        // not across a gap.
+        if(t - last(0) > 0.05)
+            return false;
+        yaw = last(1) + last(2) * (t - last(0));
+        return true;
+    }
+    auto next = std::upper_bound(mGyroYawHistory.begin(), mGyroYawHistory.end(), t,
+                                 [](double value, const Eigen::Vector3d &e) { return value < e(0); });
+    const Eigen::Vector3d &a = *(next - 1);
+    const Eigen::Vector3d &b = *next;
+    if(b(0) - a(0) > 0.05)
+        return false;  // gap in the IMU stream
+    yaw = a(1) + (b(1) - a(1)) * (t - a(0)) / (b(0) - a(0));
+    return true;
+}
+
+bool Tracking::GyroYawBetween(double t0, double t1, float &yaw)
+{
+    unique_lock<mutex> lock(mMutexGyroYaw);
+    double yaw0, yaw1;
+    if(!GyroYawAt(t0, yaw0) || !GyroYawAt(t1, yaw1))
+        return false;
+    yaw = static_cast<float>(yaw1 - yaw0);
+    return true;
+}
+
 void Tracking::PreintegrateIMU()
 {
 
@@ -2862,7 +2982,21 @@ bool Tracking::TrackWithMotionModel()
     }
     else
     {
-        mCurrentFrame.SetPose(mVelocity * mLastFrame.GetPose());
+        Sophus::SE3f velocity = mVelocity;
+        // nano-explorer: gyro-aided monocular. mVelocity = T(current <- last
+        // camera). Keep its displacement (last frame's camera centre to this
+        // one's, in the last camera's frame) and replace its rotation with the
+        // gyro's yaw over the frame interval, about the up axis in the camera
+        // frame: R(last <- current) = exp(yaw * up_cam).
+        float yaw;
+        if(mbGyroAid && GyroYawBetween(mLastFrame.mTimeStamp, mCurrentFrame.mTimeStamp, yaw))
+        {
+            const Sophus::SE3f Tlast_cur(Sophus::SO3f::exp(yaw * mGyroUpCam),
+                                         mVelocity.inverse().translation());
+            velocity = Tlast_cur.inverse();
+            ++mnGyroAidedFrames;
+        }
+        mCurrentFrame.SetPose(velocity * mLastFrame.GetPose());
     }
 
     fill(mCurrentFrame.mvpMapPoints.begin(),mCurrentFrame.mvpMapPoints.end(),shared_ptr<MapPoint>());
