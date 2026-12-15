@@ -1986,18 +1986,12 @@ void Tracking::Track()
                     bOK = true;
                     if((mSensor == System::IMU_MONOCULAR || mSensor == System::IMU_STEREO || mSensor == System::IMU_RGBD))
                     {
-                        // nano-explorer: with IMU.GroundRobot, before IMU init, relocalize
-                        // visually within the monocular window instead of giving up.
-                        const bool bGroundVisual = mbGroundRobotImuInit && !pCurrentMap->isImuInitialized();
                         if(pCurrentMap->isImuInitialized())
                             PredictStateIMU();
-                        else if(bGroundVisual)
-                            bOK = Relocalization();
                         else
                             bOK = false;
 
-                        const double lostWindow = bGroundVisual ? mRecentlyLostMonoSeconds : time_recently_lost;
-                        if (mCurrentFrame.mTimeStamp-mTimeStampLost>lostWindow && !(bGroundVisual && bOK))
+                        if (mCurrentFrame.mTimeStamp-mTimeStampLost>time_recently_lost)
                         {
                             mState = LOST;
                             Verbose::PrintMess("Track Lost...", Verbose::VERBOSITY_NORMAL);

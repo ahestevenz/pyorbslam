@@ -2832,10 +2832,14 @@ void Optimizer::LocalInertialBA(shared_ptr<KeyFrame> pKF, bool *pbStopFlag, Map 
     }
 
     //cout << "Total map points: " << lLocalMapPoints.size() << endl;
-    for(map<int,int>::iterator mit=mVisEdges.begin(), mend=mVisEdges.end(); mit!=mend; mit++)
-    {
-        assert(mit->second>=3);
-    }
+    // nano-explorer: upstream asserts every keyframe here has >= 3 visual edges.
+    // Upstream builds Release (NDEBUG), so it never fires there; this fork builds
+    // without NDEBUG, and with IMU.GroundRobot keeping maps through weak tracking
+    // a keyframe can have fewer. It stays constrained by its inertial edges.
+    // for(map<int,int>::iterator mit=mVisEdges.begin(), mend=mVisEdges.end(); mit!=mend; mit++)
+    // {
+    //     assert(mit->second>=3);
+    // }
 
     optimizer.initializeOptimization();
     optimizer.computeActiveErrors();

@@ -119,8 +119,10 @@ public:
     // behaviour). Monocular-inertial only, until the IMU's second inertial BA:
     // don't wipe the map on a tracking loss or on "Not enough motion for
     // initializing" (a slow ground robot that stops and turns in place trips both
-    // constantly); go RECENTLY_LOST instead, relocalizing visually while the IMU
-    // isn't initialized.
+    // constantly); go RECENTLY_LOST instead (IMU prediction once initialized;
+    // before that, a new map after 5 s, the old one kept in the atlas). No visual
+    // relocalization in IMU mode: upstream leaves that path unfinished
+    // (ResetFrameIMU() is a TODO) and it segfaulted here.
     bool GetGroundRobotImuInit() const;
 
     //DEBUG
