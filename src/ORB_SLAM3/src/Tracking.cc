@@ -106,6 +106,16 @@ Tracking::Tracking(System *pSys, ORBVocabulary* pVoc, FrameDrawer *pFrameDrawer,
                 mRecentlyLostMonoSeconds = static_cast<float>(node.real());
         }
         std::cout << "- Recently-lost window (monocular): " << mRecentlyLostMonoSeconds << " s" << std::endl;
+
+        // nano-explorer: optional "IMU.GroundRobot" (see GetGroundRobotImuInit()).
+        mbGroundRobotImuInit = false;
+        if(fsLost.isOpened())
+        {
+            cv::FileNode node = fsLost["IMU.GroundRobot"];
+            if(!node.empty() && node.isInt())
+                mbGroundRobotImuInit = static_cast<int>(node) != 0;
+        }
+        std::cout << "- Ground-robot IMU init: " << (mbGroundRobotImuInit ? "on" : "off") << std::endl;
     }
 
     initID = 0; lastID = 0;
@@ -1976,12 +1986,18 @@ void Tracking::Track()
                     bOK = true;
                     if((mSensor == System::IMU_MONOCULAR || mSensor == System::IMU_STEREO || mSensor == System::IMU_RGBD))
                     {
+                        // nano-explorer: with IMU.GroundRobot, before IMU init, relocalize
+                        // visually within the monocular window instead of giving up.
+                        const bool bGroundVisual = mbGroundRobotImuInit && !pCurrentMap->isImuInitialized();
                         if(pCurrentMap->isImuInitialized())
                             PredictStateIMU();
+                        else if(bGroundVisual)
+                            bOK = Relocalization();
                         else
                             bOK = false;
 
-                        if (mCurrentFrame.mTimeStamp-mTimeStampLost>time_recently_lost)
+                        const double lostWindow = bGroundVisual ? mRecentlyLostMonoSeconds : time_recently_lost;
+                        if (mCurrentFrame.mTimeStamp-mTimeStampLost>lostWindow && !(bGroundVisual && bOK))
                         {
                             mState = LOST;
                             Verbose::PrintMess("Track Lost...", Verbose::VERBOSITY_NORMAL);
@@ -2135,7 +2151,8 @@ void Tracking::Track()
             if (mSensor == System::IMU_MONOCULAR || mSensor == System::IMU_STEREO || mSensor == System::IMU_RGBD)
             {
                 Verbose::PrintMess("Track lost for less than one second...", Verbose::VERBOSITY_NORMAL);
-                if(!pCurrentMap->isImuInitialized() || !pCurrentMap->GetIniertialBA2())
+                // nano-explorer: IMU.GroundRobot keeps the map (see GetGroundRobotImuInit()).
+                if((!pCurrentMap->isImuInitialized() || !pCurrentMap->GetIniertialBA2()) && !mbGroundRobotImuInit)
                 {
                     cout << "IMU is not or recently initialized. Reseting active map..." << endl;
                     mpSystem->ResetActiveMap();
@@ -4068,6 +4085,11 @@ int Tracking::GetLastInitInlierMatches()
 float Tracking::GetRecentlyLostMonoSeconds() const
 {
     return mRecentlyLostMonoSeconds;
+}
+
+bool Tracking::GetGroundRobotImuInit() const
+{
+    return mbGroundRobotImuInit;
 }
 
 void Tracking::SaveSubTrajectory(string strNameFile_frames, string strNameFile_kf, string strFolder)

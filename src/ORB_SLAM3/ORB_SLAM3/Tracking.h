@@ -115,6 +115,14 @@ public:
     // the settings file (default 3.0).
     float GetRecentlyLostMonoSeconds() const;
 
+    // nano-explorer: "IMU.GroundRobot: 1" in the settings file (default 0, stock
+    // behaviour). Monocular-inertial only, until the IMU's second inertial BA:
+    // don't wipe the map on a tracking loss or on "Not enough motion for
+    // initializing" (a slow ground robot that stops and turns in place trips both
+    // constantly); go RECENTLY_LOST instead, relocalizing visually while the IMU
+    // isn't initialized.
+    bool GetGroundRobotImuInit() const;
+
     //DEBUG
     void SaveSubTrajectory(string strNameFile_frames, string strNameFile_kf, string strFolder="");
     void SaveSubTrajectory(string strNameFile_frames, string strNameFile_kf, Map* pMap);
@@ -346,6 +354,7 @@ protected:
     double mTimeStampLost;
     double time_recently_lost;
     float mRecentlyLostMonoSeconds;  // nano-explorer, see GetRecentlyLostMonoSeconds()
+    bool mbGroundRobotImuInit;       // nano-explorer, see GetGroundRobotImuInit()
 
     unsigned int mnFirstFrameId;
     unsigned int mnInitialFrameId;
