@@ -50,6 +50,12 @@ public:
     // nano-explorer: effective monocular RECENTLY_LOST window in seconds
     // (System.RecentlyLostSeconds, default 3.0), -1 if not initialized.
     float getRecentlyLostSeconds() const;
+    // nano-explorer: whether the fork's gyro-aided monocular motion model is on
+    // (GyroAid.Enabled in the settings, MONOCULAR only), and how many frames so
+    // far took their predicted rotation from the gyro. False / 0 if not
+    // initialized.
+    bool getGyroAidEnabled() const;
+    unsigned long getGyroAidedFrames() const;
     boost::python::list getCurrentMapPoints() const;
     // Meta data
     bool isRunning();

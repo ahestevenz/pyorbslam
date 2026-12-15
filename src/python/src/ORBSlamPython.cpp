@@ -8,6 +8,7 @@
 #include <ORB_SLAM3/Map.h>
 #include <ORB_SLAM3/Atlas.h>
 #include <map>
+#include <stdexcept>
 #include "ORBSlamPython.h"
 #if PY_VERSION_HEX >= 0x03000000
 #define NUMPY_IMPORT_ARRAY_RETVAL NULL
@@ -77,6 +78,8 @@ BOOST_PYTHON_MODULE(orbslam3)
         .def("get_map_count", &ORBSlamPython::getMapCount)
         .def("get_current_map_id", &ORBSlamPython::getCurrentMapId)
         .def("get_recently_lost_seconds", &ORBSlamPython::getRecentlyLostSeconds)
+        .def("get_gyro_aid_enabled", &ORBSlamPython::getGyroAidEnabled)
+        .def("get_gyro_aided_frames", &ORBSlamPython::getGyroAidedFrames)
         .def("get_current_map_points", &ORBSlamPython::getCurrentMapPoints)
         // Meta data
         .def("is_running", &ORBSlamPython::isRunning)
@@ -157,7 +160,7 @@ PyObject *ORBSlamPython::loadAndProcessMono(std::string imageFile, double timest
     return this->processMono(im, timestamp, imageFile);
 }
 // helper function to convert ndarray to vector<ORB_SLAM3::IMU::Point>
-
+// (layout and units: see its definition)
 vector<ORB_SLAM3::IMU::Point> convertImuFromNDArray(boost::python::numpy::ndarray imu);
 
 PyObject *ORBSlamPython::processMono(cv::Mat image, double timestamp, std::string imageFile)
@@ -215,9 +218,17 @@ PyObject *ORBSlamPython::processImuMono(cv::Mat image, double timestamp, std::st
     
     if (system && image.data){
 
+        // Convert while holding the GIL (reads the numpy array), then release
+        // it for tracking, as in processMono(). In MONOCULAR mode with the
+        // fork's gyro aid (GyroAid.Enabled) the samples feed the gyro-aided
+        // motion model; in IMU_MONOCULAR, the IMU preintegration.
         vector<ORB_SLAM3::IMU::Point> vImuMeas = convertImuFromNDArray(imu);
-        Sophus::SE3f sophusPose = system->TrackMonocular(image, timestamp, vImuMeas);
-        cv::Mat pose = ORB_SLAM3::Converter::toCvMat(sophusPose.matrix());
+        Sophus::SE3f sophusPose;
+        cv::Mat pose;
+        Py_BEGIN_ALLOW_THREADS
+        sophusPose = system->TrackMonocular(image, timestamp, vImuMeas, imageFile);
+        pose = ORB_SLAM3::Converter::toCvMat(sophusPose.matrix());
+        Py_END_ALLOW_THREADS
         if (pose.rows * pose.cols > 0){
             return pbcvt::fromMatToNDArray(pose);
         }
@@ -700,6 +711,16 @@ float ORBSlamPython::getRecentlyLostSeconds() const
     return -1.0f;
 }
 
+bool ORBSlamPython::getGyroAidEnabled() const
+{
+    return system && system->GetTracker()->GetGyroAidEnabled();
+}
+
+unsigned long ORBSlamPython::getGyroAidedFrames() const
+{
+    return system ? system->GetTracker()->GetGyroAidedFrames() : 0;
+}
+
 boost::python::list ORBSlamPython::getCurrentMapPoints() const
 {
     if (!system)
@@ -893,22 +914,32 @@ boost::python::list readSequence(cv::FileNode fn, int depth)
     return sequence;
 }
 
+// IMU samples from Python: an N x 7 array, one row per sample, columns
+// acc x, y, z [m/s^2], gyro x, y, z [rad/s], timestamp [s] (same clock as the
+// image timestamps). Any numeric dtype: it is converted to float64 first.
+// (The old version read the first six columns as float and the seventh as
+// double from the same array, which can't both be right for one numpy dtype,
+// and kept the timestamp in a float: ~2 min resolution at Unix-like times.)
+// N = 0 (shape (0, 7) or an empty array) gives no samples.
 vector<ORB_SLAM3::IMU::Point> convertImuFromNDArray(boost::python::numpy::ndarray imu)
 {
+    namespace np = boost::python::numpy;
     vector<ORB_SLAM3::IMU::Point> vImuMeas;
-    double vAccX, vAccY, vAccZ, vGyroX, vGyroY, vGyroZ;
-    float vTimestamp;
-    Py_intptr_t const *strides = imu.get_strides();
-    for (int i = 0; i < imu.shape(0); i++)
+    if (imu.get_nd() == 1 && imu.shape(0) == 0)
+        return vImuMeas;
+    if (imu.get_nd() != 2 || imu.shape(1) != 7)
+        throw std::invalid_argument("IMU array must be N x 7: acc xyz, gyro xyz, t [s]");
+    np::ndarray values = imu.astype(np::dtype::get_builtin<double>());
+    const char *data = values.get_data();
+    Py_intptr_t const *strides = values.get_strides();
+    const Py_intptr_t n = values.shape(0);
+    vImuMeas.reserve(n);
+    for (Py_intptr_t i = 0; i < n; i++)
     {
-        vAccX = *reinterpret_cast<float const *>(imu.get_data() + i * strides[0] + 0 * strides[1]);
-        vAccY = *reinterpret_cast<float const *>(imu.get_data() + i * strides[0] + 1 * strides[1]);
-        vAccZ = *reinterpret_cast<float const *>(imu.get_data() + i * strides[0] + 2 * strides[1]);
-        vGyroX = *reinterpret_cast<float const *>(imu.get_data() + i * strides[0] + 3 * strides[1]);
-        vGyroY = *reinterpret_cast<float const *>(imu.get_data() + i * strides[0] + 4 * strides[1]);
-        vGyroZ = *reinterpret_cast<float const *>(imu.get_data() + i * strides[0] + 5 * strides[1]);
-        vTimestamp = *reinterpret_cast<double const *>(imu.get_data() + i * strides[0] + 6 * strides[1]);
-        vImuMeas.push_back(ORB_SLAM3::IMU::Point(vAccX, vAccY, vAccZ, vGyroX, vGyroY, vGyroZ, vTimestamp));
+        double v[7];
+        for (int j = 0; j < 7; j++)
+            v[j] = *reinterpret_cast<double const *>(data + i * strides[0] + j * strides[1]);
+        vImuMeas.push_back(ORB_SLAM3::IMU::Point(v[0], v[1], v[2], v[3], v[4], v[5], v[6]));
     }
     return vImuMeas;
 }
